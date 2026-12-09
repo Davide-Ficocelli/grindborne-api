@@ -90,7 +90,7 @@ const newQuestSchema = Joi.object({
   is_rewardable: Joi.boolean().required(),
   is_tracked: Joi.boolean().required(),
   estimated_time: Joi.number().optional(),
-  attributes_ids: Joi.array().optional(),
+  attributes_ids: Joi.array().items(Joi.string()).unique().optional(),
 }).options(
   // Inputs sanitization
   inputSanitizationOptions,
@@ -103,6 +103,7 @@ const updatedQuestSchema = Joi.object({
   icon: Joi.optional(),
   is_rewardable: Joi.boolean().optional(),
   estimated_time: Joi.number().optional(),
+  attributes_ids: Joi.array().items(Joi.string()).unique().optional(),
 }).options(
   // Inputs sanitization
   inputSanitizationOptions,

@@ -94,7 +94,14 @@ export const updateQuestController = async (
   next: NextFunction,
 ) => {
   // Extract all data from the request body
-  const { name, description, icon, is_rewardable, estimated_time } = req.body;
+  const {
+    name,
+    description,
+    icon,
+    is_rewardable,
+    estimated_time,
+    attributes_ids,
+  } = req.body;
 
   // Get quest and user id
   const questId = req.params.id ? req.params.id.toString() : "";
@@ -104,7 +111,7 @@ export const updateQuestController = async (
   return processServiceRequest(
     res,
     next,
-    updateQuestService(questId, userId, {
+    updateQuestService(attributes_ids, questId, userId, {
       name,
       description,
       icon,
