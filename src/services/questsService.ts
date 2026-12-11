@@ -217,8 +217,12 @@ export const updateQuestService = async (
    */
   const willBeRewardable =
     updatedQuestProps.is_rewardable ?? questToBeUpdated.is_rewardable;
+  // Not `??`: null is an explicit "remove the estimated time", only a missing
+  // field (undefined) means "keep the current value"
   const willHaveEstimatedTime =
-    updatedQuestProps.estimated_time ?? questToBeUpdated.estimated_time;
+    updatedQuestProps.estimated_time !== undefined
+      ? updatedQuestProps.estimated_time
+      : questToBeUpdated.estimated_time;
 
   if (willBeRewardable) {
     // Rewardable quests must have an estimated time
