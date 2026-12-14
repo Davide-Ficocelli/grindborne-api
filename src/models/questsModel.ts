@@ -108,3 +108,57 @@ export const addAttributesToQuestModel = async (
   );
   return result.rows[0] ?? null;
 };
+
+/**
+ * Removes ALL the attributes related to the quest in the join table.
+ * Returns how many associations were removed.
+ *
+ */
+export const removeAttributesFromQuestModel = async (
+  questId: string,
+): Promise<number> => {
+  const result = await pool.query(
+    "DELETE FROM quests_attributes WHERE quests_id = $1",
+    [questId],
+  );
+  return result.rowCount ?? 0;
+};
+
+/**
+ * Replaces the WHOLE set of attributes related to the quest in the join table.
+ * WHY one operation: "replace the set" covers every case (first assignment,
+ * attributes changed, same attributes sent again, attributes kept from a previous
+ * rewardable period) without comparing old and new lists.
+ * WHY a transaction: it is two statements (delete + insert). Without a transaction
+ * a failure in the insert (e.g. an attribute id that does not exist) would leave the
+ * quest with NO attributes. With it, either everything changes or nothing does.
+ */
+export const replaceAttributesOfQuestModel = async (
+  questId: string,
+  attributesIds: string[],
+): Promise<void> => {
+  // A transaction must run on ONE connection, so we take a client from the pool
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+    await client.query("DELETE FROM quests_attributes WHERE quests_id = $1", [
+      questId,
+    ]);
+    // One insert per attribute: a quest has only a few attributes, so a plain
+    // loop is easier to read than building a multi-valued query
+    for (const attributeId of attributesIds) {
+      await client.query(
+        "INSERT INTO quests_attributes (quests_id, attributes_id) VALUES ($1, $2)",
+        [questId, attributeId],
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    // ALWAYS give the connection back, or the pool would run out of clients
+    client.release();
+  }
+};

@@ -15,6 +15,7 @@ export interface QuestInDb {
   failed_at?: Date | null; // NULL until failed
   estimated_time?: number | null; // integer minutes, can be NULL if not rewardable
   actual_time?: number | null; // integer minutes, NULL until complete
+  deleted_at?: Date | null;
 }
 
 // 2. Creation (NewQuest)
@@ -30,6 +31,7 @@ export type NewQuest = Omit<
   | "total_xp"
   | "is_failed"
   | "failed_at"
+  | "deleted_at"
 >;
 
 // 3. Update (UpdatedQuest)

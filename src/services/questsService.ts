@@ -20,6 +20,8 @@ import {
   addAttributesToQuestModel,
   trackQuestModel,
   softDeleteQuestModel,
+  removeAttributesFromQuestModel,
+  replaceAttributesOfQuestModel,
 } from "../models/questsModel.js";
 import { assignXpToAttrsAndUserService } from "../services/attributesService.js";
 import { assignStartingDecayDateToAttributeModel } from "../models/attributesModel.js";
@@ -114,6 +116,7 @@ export const getQuestsByUserIdService = async (
 
 // Updates a quest
 export const updateQuestService = async (
+  attributes_ids: string[] | undefined,
   questId: string,
   userId: string,
   updatedQuestProps: UpdatedQuest,
@@ -142,7 +145,22 @@ export const updateQuestService = async (
   if (isIdorDetected)
     return { ok: false, status: status ?? 0, message: message ?? "" };
 
-  // Do not allow quest update if the quest is being tracked and it's not completed
+  // ------ BEGIN QUEST TO BE UPDATED VALIDATION ------
+
+  /**
+   * Quest to be updated validation.
+   * WHY: This validation is required because quest update with no validation may cause business logic violation
+   * for instance, quests being changed to non-rewardable but attributes are still involved or quests being updated
+   * when they're tracked, completed or failed
+   */
+
+  // ------ Begin handling cases where update isn't allowed ------
+
+  /**
+   * Do not allow quest update if the quest is being tracked and it's not completed
+   * WHY: should the user be allowed to update a tracked quest, that would mean nothing would
+   * impede them to cheat and deliberately change the value of say the estimated time and get more xp out of it
+   */
   if (!questToBeUpdated.is_completed && questToBeUpdated.is_tracked)
     return {
       ok: false,
@@ -150,13 +168,121 @@ export const updateQuestService = async (
       message: "Unable to update quest, quest is being tracked",
     };
 
-  // Do not allow quest update if the quest has been previously completed
+  /**
+   * Do not allow quest update if the quest has been previously completed
+   * WHY: should the user be allowed to edit a completed quest, they would be able to
+   * directly alterate the end outcome of that quest and quests history statements
+   */
   if (questToBeUpdated.is_completed)
     return {
       ok: false,
       status: 400,
       message: "Unable to update quest, quest is completed",
     };
+
+  /**
+   * Do not allow quest update if the quest has been previously failed
+   * WHY: same reasoning as for completed quests
+   */
+  if (questToBeUpdated.is_failed)
+    return {
+      ok: false,
+      status: 400,
+      message: "Unable to update quest, quest is failed",
+    };
+
+  /**
+   * Do not allow quest update if the quest has been previously soft-deleted
+   * WHY: updating a deleted quest makes no sense. An update attempt in this case is less likely
+   * to come from the frontend by a legitimate user
+   * NOTE: getQuestByIdModel already ignores soft-deleted rows (so a deleted quest is answered
+   * with 404 above); this check is kept as defense in depth in case that model filter changes.
+   */
+  if (questToBeUpdated.deleted_at)
+    return {
+      ok: false,
+      status: 400,
+      message: "Unable to update quest, quest is deleted",
+    };
+
+  // ------ End handling cases where update isn't allowed ------
+
+  // ------ Begin handling cases where update is invalid ------
+
+  /**
+   * Values the quest will have AFTER this update.
+   * WHY: the request is a partial update (every Joi field is optional), so a missing field
+   * means "keep the current value", NOT "false/empty". Validating only the request body
+   * would treat a rename-only request as "the quest becomes non-rewardable".
+   */
+  const willBeRewardable =
+    updatedQuestProps.is_rewardable ?? questToBeUpdated.is_rewardable;
+  // Not `??`: null is an explicit "remove the estimated time", only a missing
+  // field (undefined) means "keep the current value"
+  const willHaveEstimatedTime =
+    updatedQuestProps.estimated_time !== undefined
+      ? updatedQuestProps.estimated_time
+      : questToBeUpdated.estimated_time;
+
+  if (willBeRewardable) {
+    // Rewardable quests must have an estimated time
+    if (!willHaveEstimatedTime)
+      return {
+        ok: false,
+        status: 400,
+        message: "Rewardable quests must have an estimated time",
+      };
+
+    /**
+     * A quest that BECOMES rewardable must receive its attributes in this same request
+     * WHY (business rule): the user is forced to choose at least one attribute. Attributes kept
+     * from a previous rewardable period are not enough, the user must confirm them.
+     */
+    const becomesRewardable =
+      !questToBeUpdated.is_rewardable && updatedQuestProps.is_rewardable;
+    const areAttrsMissing =
+      attributes_ids === undefined || attributes_ids.length === 0;
+
+    if (becomesRewardable && areAttrsMissing)
+      return {
+        ok: false,
+        status: 400,
+        message: "Rewardable quests must have at least one attribute id",
+      };
+
+    // A quest that already was rewardable may omit the list (= keep its attributes),
+    // but if it sends one it cannot be empty
+    if (attributes_ids !== undefined && attributes_ids.length === 0)
+      return {
+        ok: false,
+        status: 400,
+        message: "Rewardable quests must have at least one attribute id",
+      };
+  } else if (attributes_ids !== undefined && attributes_ids.length > 0) {
+    // Same rule as quest creation: non-rewardable quests cannot be given attributes
+    return {
+      ok: false,
+      status: 400,
+      message: "Non-rewardable quests cannot have attributes",
+    };
+  }
+
+  // ------ End handling cases where update is invalid ------
+
+  // ------ END QUEST TO BE UPDATED VALIDATION ------
+
+  /**
+   * Update the quests_attributes table if required
+   * WHY: without this step, involved attributes wouldn't be registered or changed on the quest
+   * causing the app to work with inconsistent and incorrect data.
+   * Only when the client sent a new list (otherwise the attributes stay as they are).
+   * When the quest becomes non-rewardable nothing is removed here on purpose: the associations
+   * are kept and removed only when the quest is tracked (see trackQuestService).
+   * Done BEFORE updating the quest: if the attributes change fails, the quest is left untouched;
+   * the opposite order could leave a rewardable quest without attributes (nobody would get its XP).
+   */
+  if (willBeRewardable && attributes_ids !== undefined)
+    await replaceAttributesOfQuestModel(questId, attributes_ids);
 
   // Update quest and save the result
   const updatedQuest = await updateQuestModel(questId, updatedQuestProps, true);
@@ -241,8 +367,9 @@ export const createNewQuestService = async (
         status: 400,
         message: "Rewardable quests must have an estimated time",
       };
-    // if not rewardable, there must be NO attributes
-  } else if (
+  }
+  // if not rewardable, there must be NO attributes
+  else if (
     !questObj.is_rewardable &&
     Array.isArray(attributes_ids) &&
     attributes_ids.length > 0
@@ -340,6 +467,18 @@ export const trackQuestService = async (questId: string, userId: string) => {
       data: questToBeTracked,
     };
 
+  // Do not allow quest tracking if this is already failed
+  // WHY: a failed quest has is_tracked = false (see failQuestService), so without this check it
+  // would look like a quest "not tracked yet" and could be tracked again, bringing a failed
+  // quest back in progress. A failed quest can only be viewed.
+  if (questToBeTracked.is_failed)
+    return {
+      ok: false,
+      status: 400,
+      message: "Unable to track quest, quest is failed",
+      data: questToBeTracked,
+    };
+
   // Flag the quest as tracked in the database
   const trackedQuest = await trackQuestModel(questId);
 
@@ -350,6 +489,18 @@ export const trackQuestService = async (questId: string, userId: string) => {
       status: 500,
       message: "Something went wrong while trying to track thr quest",
     };
+
+  /**
+   * Remove the involved attributes of a quest without rewards
+   * WHY (business rule): when the user turns rewards off while editing, the attributes are KEPT
+   * (the user could turn rewards on again before starting). They are removed only when the
+   * quest starts being tracked with rewards still off, because from then on it is "in progress"
+   * and can no longer be edited, so those attributes would never be used again.
+   * Done after tracking: if this cleanup failed, the leftover rows would be harmless
+   * (a non-rewardable quest gives no XP to attributes).
+   */
+  if (!trackedQuest.is_rewardable)
+    await removeAttributesFromQuestModel(questId);
 
   // If everything went well then return a successfull response along with the data
   return {
